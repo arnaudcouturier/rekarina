@@ -71,6 +71,9 @@ void cheats_frame(uint64_t frame);   // cheats.c
 bool tab_cheats(float scale);        // ui/cheats_tab.cpp; true: restart into the rebuild
 const char *vk_dlssg_off_why(void);  // vk_dlssg.c: why DLSS Frame Generation asked at start is not running
 int vk_dlssg_active(void);           // vk_dlssg.c: DLSS Frame Generation is actively generating frames
+int vk_dlssg_frames_max(void);       // vk_dlssg.c: the most generated frames per real frame; 0 while not running
+int vk_dlssg_ada_tried(void);        // vk_dlssg.c: the RTX 40 multi frame generation unlock was asked for at start
+int vk_dlssg_ada_card(void);         // vk_dlssg.c: the device is an RTX 40 card
 #ifdef GAME_OOT
 uint32_t oot_sun_shadow_size(void);   // oot_sunfit.c: the map's size in effect, 0 while not known
 int vk_shadow_scale(void);            // vk_texture.c: the factor the sun's cascades are enlarged by
@@ -1125,7 +1128,7 @@ static const char *present_name(const char *mode) {
 // mailbox gets fifo); NULL when they agree or before the first swapchain.
 static const char *present_note(void) {
     const char *got = gfx_window_present_mode(), *name = present_name(got);
-    if (!*got || !strcmp(got, cfg_value("REKARINA_VK_PRESENT")) || !name) return nullptr;
+    if (!*got || !strcmp(got, gfx_present_setting()) || !name) return nullptr;
     static char note[96];
     snprintf(note, sizeof note, menu_text(UI_MENU_PRESENT_IN_USE), name);
     return note;
@@ -1202,7 +1205,15 @@ static void tab_screen(float scale, const MenuTarget *target) {
     row_window_size();
 #endif
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
-    opt_choice("REKARINA_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, present_note());
+    if (vk_dlssg_active()) {
+        // DLSS Frame Generation paces the frames it presents: the swapchain is immediate while it runs
+        // (gfx_present.c gfx_present_setting), and the setting waits, unchanged, for it to be off again.
+        opt_disable_next(UI_MENU_PRESENT_FOR_FG);
+        opt_text_choice("##present_dlssg", UI_MENU_PRESENT, menu_text(UI_MENU_PRESENT_IMMEDIATE), present_note(),
+                        UI_MENU_PRESENT_DESC);
+    } else {
+        opt_choice("REKARINA_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, present_note());
+    }
 #ifdef GAME_OOT
     rows_framegen();
     opt_group(UI_MENU_INTERFACE_GROUP);
@@ -1504,6 +1515,31 @@ static void tab_screen(float scale, const MenuTarget *target) {
     opt_end();
 }
 
+// DLSS Multi Frame Generation: the frames shown per real frame, as far as DLSS-G takes them here (vk_dlssg_frames_max:
+// what DLSS-G itself reports on RTX 50, and on RTX 40 with the unlock). While DLSS-G is not running yet (it starts with
+// the game) every count is listed; the library clamps the choice to what the card takes. On RTX 40 with 2X only: the
+// unlock is off, was asked for at start and did not apply (the log says why, an RTX 50 card beside it among them), or
+// was turned on since.
+static void row_dlssg_multiplier(void) {
+    static const char *const values[] = {"2", "3", "4", "5", "6"};
+    static const char *const names[] = {"2X", "3X", "4X", "5X", "6X"};
+    const int max = vk_dlssg_frames_max();
+    const int n = max > 0 ? (max < 5 ? max : 5) : 5;
+    int cur = cfg_int("REKARINA_DLSSG_MULTIPLIER") - 2;
+    cur = cur < 0 ? 0 : cur >= n ? n - 1 : cur;
+    if (n > 1) {
+        opt_choice_list("REKARINA_DLSSG_MULTIPLIER", UI_MENU_DLSSG_MULT, values, names, n, UI_MENU_DLSSG_MULT_DESC, cur);
+        return;
+    }
+    // 2X only: why, and nothing to choose
+    const UiTextId why = !vk_dlssg_ada_card()               ? UI_MENU_DLSSG_MULT_2X
+                         : !cfg_bool("REKARINA_DLSSG_ADA_MFG") ? UI_MENU_DLSSG_MULT_ADA_OFF
+                         : vk_dlssg_ada_tried()               ? UI_MENU_DLSSG_MULT_FAILED
+                                                              : UI_MENU_AFTER_RESTART;
+    opt_disable_next(why);
+    opt_text_choice("##dlssg_multiplier", UI_MENU_DLSSG_MULT, names[0], nullptr, UI_MENU_DLSSG_MULT_DESC);
+}
+
 static void rows_framegen(void) {
     const char *fg_now = cfg_value("REKARINA_FRAMEGEN");
 #ifdef GAME_OOT
@@ -1538,6 +1574,11 @@ static void rows_framegen(void) {
             opt_save_soon();
         }
 #endif
+    }
+    if (dlss_ok && !strcmp(cfg_value("REKARINA_FRAMEGEN"), "dlss")) {
+        row_dlssg_multiplier();
+        if (vk_dlssg_ada_card()) opt_toggle("REKARINA_DLSSG_ADA_MFG", UI_MENU_DLSSG_ADA_MFG, UI_MENU_DLSSG_ADA_MFG_DESC);
+        opt_toggle("REKARINA_DLSSG_LIMIT_SHOWN", UI_MENU_DLSSG_LIMIT_SHOWN, UI_MENU_DLSSG_LIMIT_SHOWN_DESC);
     }
     if (vk_reflex_offered()) {
         static const UiTextId reflex_labels[] = {UI_MENU_OFF, UI_MENU_ON, UI_MENU_REFLEX_BOOST};

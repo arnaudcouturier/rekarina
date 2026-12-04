@@ -10,7 +10,10 @@
 // 5: Windows Streamline DLSS Super Resolution (nx2sl_sr_available, nx2sl_sr_evaluate_mode) and 4-arg nx2sl_init(dir, log, sr, fg)
 // so DLSS SR and live DLSS Frame Generation share one Streamline interposer session.
 // 6: optional per-frame interface coverage and recomposition.
-#define NX2SL_VERSION 6
+// 7: DLSS Multi Frame Generation: the generated frames per real frame (nx2sl_set_frames, nx2sl_frames_max,
+// nx2sl_frames_now) and its unlock on RTX 40 cards (nx2sl_mfg_unlock, runtime/dlssg/mfg_unlock.cpp); the camera's
+// depth direction (Nx2SlCamera.depth_inverted); generation held off while DLSS-G reports a failed status.
+#define NX2SL_VERSION 7
 #define NX2SL_VERSION_OLDEST 3
 
 typedef struct {
@@ -29,6 +32,7 @@ typedef struct {
     float jitter[2];           // render pixels
     float mv_scale[2];         // what makes the motion vectors fractions of the render size
     int reset;
+    int depth_inverted;        // 1 when depth is 1 at the near plane (version 7; earlier libraries take 0 near, 1 far)
 } Nx2SlCamera;
 
 typedef void (*Nx2SlLog)(const char *line);
@@ -91,6 +95,20 @@ typedef void (*PFN_nx2sl_present_marker)(int after, uint32_t frame);
 // The frames the display got, generated ones included, counted after each present (on the present thread)
 typedef uint64_t (*PFN_nx2sl_shown)(void);
 typedef void (*PFN_nx2sl_shutdown)(void);
+// Version 7. Before nx2sl_init: on an RTX 40 (Ada) machine, patches DLSS-G's provider and Streamline's plugin in memory
+// as they load so they generate more than one frame (mfg_unlock.h); 1 when armed, 0 on another GPU or when the loader
+// gives no notifications. flags: NX2SL_MFG_SOFT_PACING has Streamline's plugin space the frames with its software pacer
+// instead of leaving it to the display's flip metering, which the RTX 40 driver accepts but does not apply.
+#define NX2SL_MFG_SOFT_PACING 1
+typedef int (*PFN_nx2sl_mfg_unlock)(Nx2SlLog log, int flags);
+// The most generated frames per real frame DLSS-G takes here (1: 2X only; 3: up to 4X; 5: up to 6X); 1 before the
+// device or without DLSS-G. On an armed RTX 40 machine, more than 1 only when every patch applied.
+typedef int (*PFN_nx2sl_frames_max)(void);
+// The generated frames per real frame wanted (1 to 5, clamped to nx2sl_frames_max), applied at the next nx2sl_frame.
+typedef void (*PFN_nx2sl_set_frames)(int generated);
+// The generated frames per real frame in effect since the last nx2sl_frame: 0 while generation is off (the game's
+// pause screens, the menu, a held failure), else 1 to 5. Any thread.
+typedef int (*PFN_nx2sl_frames_now)(void);
 #ifdef __cplusplus
 }
 #endif
